@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "api_version": "2.0.1",
+  "toolpkg_id": "com.square.service_hub",
+  "version": "1.0.0",
+  "author": ["正方形"],
+  "main": "main.js",
+  "display_name": {
+    "zh": "服务中枢",
+    "en": "Service Hub"
+  },
+  "description": {
+    "zh": "终端里所有服务的一个总开关。注册表驱动，新增服务只加一条记录，不用改代码。",
+    "en": "One control panel for every terminal service. Registry-driven: add a record, no code change."
+  },
+  "subpackages": [
+    {
+      "id": "hub_ctl",
+      "entry": "packages/hub_ctl.js",
+      "enabled_by_default": true,
+      "display_name": {
+        "zh": "服务控制",
+        "en": "Service Control"
+      },
+      "description": {
+        "zh": "扫描、启停、注册、移除终端服务",
+        "en": "Scan, start/stop, register and remove terminal services"
+      }
+    }
+  ]
+}
