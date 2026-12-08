@@ -1,27 +1,9 @@
 {
   "_comment": "Operit 接入片段。实际文件：/sdcard/Download/Operit/mcp_plugins/mcp_config.json。修改前先备份。",
   "mcpServers": {
-    "ncm_music": {
-      "args": [],
-      "autoApprove": [],
-      "command": "http",
-      "disabled": false,
-      "env": {}
-    },
-    "paper_search": {
-      "args": [],
-      "autoApprove": [],
-      "command": "http",
-      "disabled": false,
-      "env": {}
-    },
-    "academix": {
-      "args": [],
-      "autoApprove": [],
-      "command": "http",
-      "disabled": false,
-      "env": {}
-    }
+    "ncm_music": { "args": [], "autoApprove": [], "command": "http", "disabled": false, "env": {} },
+    "paper_search": { "args": [], "autoApprove": [], "command": "http", "disabled": false, "env": {} },
+    "academix": { "args": [], "autoApprove": [], "command": "http", "disabled": false, "env": {} }
   },
   "pluginMetadata": {
     "ncm_music": {
