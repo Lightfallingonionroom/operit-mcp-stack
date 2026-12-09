@@ -6,8 +6,8 @@
 #   sh toolpkg/build.sh /tmp/x.toolpkg
 #
 # 为什么不用 zip 命令：Android 上的 busybox zip 会把条目顺序和权限写得五花八门，
-# 同一个源码打两次体积都不一样。这里固定用 python3 的 zipfile，条目按路径排序、
-# 统一 0644、DEFLATE 压缩，结果可重现——源码不变，产物的字节数和 sha256 都不变。
+# 同一个源码打两次体积都不一样。这里固定用 python3 的 zipfile：条目按路径排序、
+# 统一 0644、逐条目显式设 DEFLATE，结果可重现。
 
 set -e
 
@@ -43,12 +43,16 @@ for r in REQUIRED:
     if r not in found:
         sys.exit("ERR: 缺少必需文件 %s" % r)
 
+# 注意：zipfile.ZipInfo 的 compress_type 默认是 ZIP_STORED，
+# 它会盖掉 ZipFile(compression=...) 的设置，导致打出来是不压缩的大包。
+# 所以每个条目都要自己设一次。
 z = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED)
 for rel, p in entries:
-    zi = zipfile.ZipInfo(rel)
+    zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+    zi.compress_type = zipfile.ZIP_DEFLATED
     zi.external_attr = 0o644 << 16
     with open(p, "rb") as fh:
-        z.writestr(zi, fh.read())
+        z.writestr(zi, fh.read(), compress_type=zipfile.ZIP_DEFLATED)
 z.close()
 
 raw = open(out, "rb").read()
@@ -62,5 +66,9 @@ z = zipfile.ZipFile(out)
 bad = z.testzip()
 if bad:
     sys.exit("ERR: 压缩包损坏于 %s" % bad)
-print("  自检通过")
+for rel, _ in entries:
+    info = z.getinfo(rel)
+    if info.compress_type != zipfile.ZIP_DEFLATED:
+        sys.exit("ERR: %s 没走 DEFLATE" % rel)
+print("  自检通过（条目齐全、可解压、全部 DEFLATE）")
 PY
