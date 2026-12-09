@@ -19,6 +19,7 @@
   - 内置注册表单，加服务不用改代码
   - 随 Operit 启动自动拉起 `autostart` 服务
 - **`scripts/start_all.sh`** 增加 `stop` 子命令，`status` 改成人读表格
+- **`toolpkg/build.sh`** —— 从源码可重现地打出 `.toolpkg`，同一份源码体积和 sha256 不变
 
 ### 修复
 
