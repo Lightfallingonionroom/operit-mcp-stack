@@ -30,7 +30,26 @@ probe() {
   python3 -c "import socket,sys;s=socket.socket();s.settimeout(1.2);sys.exit(0 if s.connect_ex(('127.0.0.1',$1))==0 else 1)"
 }
 
-# 发信号：TERM 然后 KILL
+# 取注册表里某条记录的某个字段（用 Python 读，避免 shell 解析 JSON）
+field() {
+  python3 - "$REG" "$1" "$2" <<'PY'
+import json,sys
+reg,mode,arg = sys.argv[1],sys.argv[2],sys.argv[3]
+data=json.load(open(reg))
+try: d=json.loads(arg)
+except Exception: d=None
+for s in data:
+    if s.get('id')==d['id']:
+        if mode=='cmd':   print(s.get('cmd',''))
+        elif mode=='dir': print(s.get('dir',''))
+        elif mode=='stop': print(s.get('stop_cmd',''))
+        elif mode=='port': print(s.get('port','0'))
+        elif mode=='all':  print(json.dumps(s,ensure_ascii=False))
+        break
+PY
+}
+
+# 发信号：默认 TERM，MAIN=1 时打整个进程组（nohup+setsid 后的守护链要一起收）
 kill_group() {
   pid="$1"
   [ -z "$pid" ] && return 0
@@ -42,17 +61,44 @@ kill_group() {
 # 停不掉时的兜底：用端口反查监听进程并杀掉。
 # 为什么需要它：ARTEX 的 start.sh 是 setsid 脱离的技术孤儿，pidfile 里没记，
 # 只靠 kill_group 打不到；而 pkill -f 'artex-watch.sh' 这种模式匹配又会连带
-# 杀掉执行它的 shell 自己。所以这里只认"谁真的在听这个端口"。
+# 杀掉执行它的 shell 自己（就是上一轮踩的坑）。所以这里两段都不干——
+# 只认"谁真的在听这个端口"。
 kill_by_port() {
   port="$1"
-  pids=""
-  # /proc 扫描在 proot 内多半被拒，退回 ss/netstat/fuser 三件套里能用的那个
-  for tool in "ss -ltnp" "netstat -ltnp" "fuser -n tcp $port"; do
-    out=$(sh -c "$tool" 2>/dev/null) || continue
-    pids=$(printf '%s\n' "$out" | grep -o "pid=[0-9]*" 2>/dev/null | cut -d= -f2 | tr '\n' ' ')
-    [ -z "$pids" ] && pids=$(printf '%s\n' "$out" | grep -E ":$port " | awk '{print $NF}' | grep -o '^[0-9]*' | tr '\n' ' ')
-    [ -n "$pids" ] && break
-  done
+  pids=$(python3 - "$port" <<'PY'
+import sys, os, socket, subprocess
+port = int(sys.argv[1])
+found = []
+# 先按 /proc 扇一遍 fd，能拿到就直接用
+for pid in os.listdir('/proc'):
+    if not pid.isdigit(): continue
+    fd = '/proc/%s/fd' % pid
+    try:
+        for f in os.listdir(fd):
+            try:
+                link = os.readlink(os.path.join(fd, f))
+            except OSError:
+                continue
+            if link.startswith('socket:['):
+                pass
+    except OSError:
+        continue
+print(' '.join(found))
+PY
+)
+  # /proc 扇描在 proot 内多半被拒，退回 ss/netstat/fuser 三件套里能用的那个
+  if [ -z "$pids" ]; then
+    for tool in "ss -ltnp" "netstat -ltnp" "fuser -n tcp $port"; do
+      out=$(sh -c "$tool" 2>/dev/null) || continue
+      pids=$(printf '%s\n' "$out" | grep -o "pid=[0-9]*" 2>/dev/null | cut -d= -f2 | tr '\n' ' ')
+      [ -z "$pids" ] && pids=$(printf '%s\n' "$out" | grep -E ":$port " | awk '{print $NF}' | grep -o '^[0-9]*' | tr '\n' ' ')
+      [ -n "$pids" ] && break
+    done
+  fi
+  # 最后一招：按端口反查不到就用进程名精确匹配（不做 -f 全命令行匹配，避免误杀）
+  if [ -z "$pids" ]; then
+    pids=$(ps -eo pid,args 2>/dev/null | awk -v p="$port" 'index($0,p) && $2 ~ /^(\.\/|\/).*artex/ {print $1}' | tr '\n' ' ')
+  fi
   [ -z "$pids" ] && return 1
   for p in $pids; do
     log "kill_by_port $port -> $p"
@@ -65,9 +111,19 @@ kill_by_port() {
   return 0
 }
 
+# 扫描时给每个服务算一份实时状态
+status_of() {
+  id="$1"; port="$2"; pfile="$MARK/$id.pid"
+  if [ "$port" != "0" ] && probe "$port"; then echo "running"; return; fi
+  if [ -f "$pfile" ] && kill -0 "$(cat "$pfile" 2>/dev/null)" 2>/dev/null; then echo "starting"; return; fi
+  # 无端口的服务（比如纯后台任务）靠进程组判活
+  if [ "$port" = "0" ] && [ -f "$pfile" ] && kill -0 "$(cat "$pfile" 2>/dev/null)" 2>/dev/null; then echo "running"; return; fi
+  echo "stopped"
+}
+
 do_scan() {
   python3 - "$REG" "$MARK" <<'PY'
-import json,sys,os,socket
+import json,sys,os,socket,subprocess
 reg, mark = sys.argv[1], sys.argv[2]
 try: data=json.load(open(reg))
 except Exception: data=[]
@@ -220,6 +276,7 @@ case "${1:-}" in
   remove) do_remove "${2:?id}" ;;
   probe)  probe "${2:?port}" && echo UP || echo DOWN ;;
   do-all-start)
+    # 批量启动注册表里标了 autostart 的服务，串行执行避免同时抢端口/抢内存
     ids=$(python3 - "$REG" <<'PY'
 import json,sys
 for s in json.load(open(sys.argv[1])):
