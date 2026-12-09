@@ -33,7 +33,7 @@ Operit2 (Android)
             └── 停不掉时按端口反查 PID 兜底
                      │
                      ▼
-              ARTEX :8787 / 叙梦の笺 :8790 / MCP :3010 …
+              ARTEX :8787 / 梦境之庭 :8790 / MCP :3010 …
 ```
 
 **核心约定：UI 不算状态，脚本也不猜。** 端口通不通只有一个判据——能不能连上。
@@ -68,7 +68,7 @@ chmod +x /root/mcp_servers/hubctl.sh
 [
   {
     "id": "dream",
-    "name": "叙梦の笺",
+    "name": "梦境之庭",
     "kind": "web",
     "desc": "对话式生图 AI",
     "port": 8790,

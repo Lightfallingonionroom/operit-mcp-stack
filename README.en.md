@@ -1,136 +1,162 @@
 # operit-mcp-stack
 
-[中文](README.md) | **English**
+**English** | [中文](README.md)
 
-A general-purpose stack for plugging self-hosted MCP servers into Operit: supergateway bridge + unified launcher + shell self-healing hook.
+A **self-hosted service stack** for Android + Operit: one registry controls every long-running service, plus a sidebar panel to flip the switches.
 
-## Overview
+> The original project only covered "how to attach an MCP server and keep it alive".
+> v2 widens the scope to "every service running in the terminal" — MCP servers, web
+> apps, background jobs — all registered in one table with one set of start/stop semantics.
 
-This is the sibling project of [ncm-mcp](https://github.com/Lightfallingonionroom/ncm-mcp). ncm-mcp answers "how do I hook up one service"; this one answers "how do I keep it alive afterwards".
+## What this solves
 
-The runtime is Operit on Android plus a proot Ubuntu: no cron, no systemd, and every process dies together with the app. So the whole design boils down to two questions — **how to turn a stdio server into a stable httpStream endpoint**, and **how to come back automatically after a restart**.
+Operit runs on Android inside a proot Linux. There is no cron, no systemd, no init:
 
-## Modules
+- The whole proot generation is replaced when the app exits — every process dies with it
+- No service manager, so nothing restarts a dead process
+- Port probing via `/proc/net/tcp` is denied inside proot (`Permission denied`)
+- `pkill -f 'xxx.sh'` also kills the shell that runs it
 
-| Module | Path | Description |
-|---|---|---|
-| Service manager | `scripts/start_mcp.sh` | Table-driven (name/port/command), supergateway + fifo keep-alive |
-| One-shot launcher | `scripts/start_all.sh` | Brings up the NCM pair and the MCP servers together, idempotent |
-| Self-heal hook | `scripts/autostart.sh` | Append to `~/.bashrc`; fills in whatever is missing on every shell start |
-| Client config | `config/mcp_config.example.json` | Snippet for Operit's `mcp_config.json` |
+So the real problem was never "how to start a service". It is **how to know it is still
+alive, and how to manage the Nth service the same way as the first**.
 
 ## Architecture
 
 ```
-Operit (Android)
-      │ httpStream (JSON-RPC)
-      ▼
-supergateway (:3010 / :3014 …)
-      │ stdio (stdin held open by a fifo writer)
-      ▼
-paper-search-mcp-nodejs / academix / …
+Operit2 (Android)
+   │
+   ├── sidebar plugin com.square.service_hub   ← where you tap
+   │        │ Tools.System.terminal.hiddenExec
+   │        ▼
+   └── hubctl.sh                               ← single source of truth
+            │  reads services.json (the registry)
+            ├── liveness via socket connect_ex
+            ├── starts under setsid, records a pidfile
+            └── falls back to port→PID lookup when the stop command misses
+                     │
+                     ▼
+              ARTEX :8787 / dream :8790 / MCP :3010 …
 ```
 
-> Why the fifo: when supergateway spawns a stdio child with stdin pointed at `/dev/null`, the child dies immediately with `EBADF`. Holding stdin open with a `mkfifo` plus a resident writer is what keeps the process alive.
+**The core rule: the UI does not compute state, and the script does not guess.**
+A port is up if and only if you can connect to it.
 
-## Services
+## Layout
 
-| Port | Service | Source | Notes |
-|---|---|---|---|
-| 3010 | paper_search | npm `paper-search-mcp-nodejs` | Literature search across arXiv / Crossref / PubMed and 11 more platforms |
-| 3014 | academix | GitHub `xingyulu23/Academix` | Scholarly metadata aggregation: arXiv / Crossref / DBLP / OpenAlex |
+| Path | Purpose |
+|---|---|
+| `hub/hubctl.sh` | Lifecycle engine. Scan, start, stop, register, remove |
+| `toolpkg/src/` | Sidebar plugin source (manifest + main + subpackage + UI) |
+| `toolpkg/service_hub.toolpkg` | Built artifact, import directly into Operit |
+| `scripts/start_mcp.sh` | **Compatibility layer.** The old MCP launcher, now just translates the old table into registry records |
+| `scripts/start_all.sh` | Start / stop / status across the registry |
+| `scripts/autostart.sh` | Self-heal hook, append to `~/.bashrc` |
+| `config/mcp_config.example.json` | Operit `mcp_config.json` snippet |
 
-`3000` (NCM API) and `3001` (MCP adapter) are maintained by [ncm-mcp](https://github.com/Lightfallingonionroom/ncm-mcp); `start_all.sh` brings them up as well.
+## Quick start
 
-## Deployment
-
-### Requirements
-
-- Linux (proot / Ubuntu / Debian all fine)
-- Node.js ≥ 18 with pnpm
-- Python 3.11+ (academix only)
-
-### 1. Bridge layer
-
-```bash
-pnpm add -g supergateway
-```
-
-### 2. MCP servers
-
-**paper_search** (npm package, no dependency baggage)
-
-```bash
-pnpm add -g paper-search-mcp-nodejs
-```
-
-**academix** (Python, needs its own venv)
-
-```bash
-git clone https://github.com/xingyulu23/Academix.git /root/mcp_servers/academix
-cd /root/mcp_servers/academix
-python3 -m venv .venv
-.venv/bin/pip install -U pip
-.venv/bin/pip install 'mcp<2'
-.venv/bin/pip install -e .
-```
-
-> Pin `mcp` to 1.x. Version 2.x renamed `FastMCP` to `MCPServer`, and academix fails with a plain `ModuleNotFoundError`.
-
-### 3. Scripts
+### 1. Install the engine
 
 ```bash
 mkdir -p /root/mcp_servers
-cp scripts/start_mcp.sh /root/mcp_servers/
-cp scripts/start_all.sh /root/
-chmod +x /root/mcp_servers/start_mcp.sh /root/start_all.sh
-ln -sf /root/start_all.sh /usr/local/bin/mcp-start
+cp hub/hubctl.sh /root/mcp_servers/
+chmod +x /root/mcp_servers/hubctl.sh
+```
 
-# self-heal hook
+### 2. Write the registry
+
+`/root/mcp_servers/services.json`:
+
+```json
+[
+  {
+    "id": "dream",
+    "name": "Dream Garden",
+    "kind": "web",
+    "desc": "Conversational image generation",
+    "port": 8790,
+    "dir": "/root/dev/chat-image-ai",
+    "cmd": "./run.sh",
+    "stop_cmd": "./stop.sh",
+    "autostart": true
+  }
+]
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | Unique id, lowercase alnum and underscore |
+| `name` | yes | Display name |
+| `port` | yes | Listening port; `0` means portless (liveness by process only) |
+| `dir` | yes | Working directory (real terminal path, not Operit's VFS path) |
+| `cmd` | yes | Start command, relative paths like `./run.sh` are fine |
+| `stop_cmd` | no | Stop command. Omit to fall back to pidfile / port lookup |
+| `autostart` | no | Start with Operit |
+| `kind` / `desc` | no | Display only |
+
+### 3. Use it
+
+```bash
+./hubctl.sh scan                      # every service with live status
+./hubctl.sh do dream start
+./hubctl.sh do dream stop
+./hubctl.sh do dream restart
+./hubctl.sh do dream toggle           # running → stop, otherwise start
+./hubctl.sh add '{"id":"x","name":"X","port":9000,"dir":"/root/x","cmd":"./run.sh"}'
+./hubctl.sh remove x
+```
+
+Or the wrapper:
+
+```bash
+bash scripts/start_all.sh          # start every autostart service
+bash scripts/start_all.sh status
+bash scripts/start_all.sh stop
+```
+
+### 4. Self-heal hook
+
+```bash
 cat scripts/autostart.sh >> ~/.bashrc
 ```
 
-### 4. Operit integration
+Every shell entry first takes a zero-cost fast path: if all autostart services are
+already up it returns immediately. Only when something is missing does it launch
+`hubctl` in the background, serialized by flock.
 
-Edit `/sdcard/Download/Operit/mcp_plugins/mcp_config.json`; see `config/mcp_config.example.json`. The essentials are `connectionType: httpStream` and an endpoint of `http://127.0.0.1:<port>/mcp`.
+### 5. Sidebar panel
 
-> Don't drop the `/mcp` suffix, otherwise Operit only ever gets a 404.
+Import `toolpkg/service_hub.toolpkg` into Operit (plugin manager → import package).
+Once enabled, "Service Hub" shows up in the sidebar.
 
-## Usage
+The panel shows status, toggles services, restarts them, opens them, tails logs,
+registers new services and removes them. Adding a service needs no code change —
+the form writes to `services.json`.
+
+## Migrating from v1
+
+The three old scripts keep their command lines unchanged:
 
 ```bash
-mcp-start                      # start everything
-mcp-start status               # status only
-/root/mcp_servers/start_mcp.sh restart
-/root/mcp_servers/start_mcp.sh log paper_search 50
+./start_mcp.sh start|stop|restart|status
+./start_mcp.sh log <name> [lines]
 ```
 
-### Adding a server
+What changed underneath:
 
-1. Make sure it is a stdio MCP server that runs as a plain command
-2. Add a `name|port|command` line to `SERVICES` in `start_mcp.sh`
-3. **Keep the port list in the `.bashrc` hook in sync**
-4. Verify with `mcp-start`, then add the endpoint to Operit's config
-
-## Gotchas
-
-| Problem | Cause | Fix |
+| v1 | v2 | Why |
 |---|---|---|
-| supergateway exits with EBADF on start | stdin is `/dev/null` | `mkfifo` plus a resident writer to hold stdin |
-| academix: `No module named 'mcp.server.fastmcp'` | `mcp` 2.x was installed | `pip install 'mcp<2'` |
-| Everything gone after restarting Operit | proot processes die with the app | `.bashrc` hook / `mcp-start` |
-| Self-heal hook stops working after the first failure | A stale lock directory — a killed process never cleaned it up | Switched to `flock`, which is released with the process |
-| The launcher runs on every shell start for no reason | A deleted service is still listed in the hook's port list | Keep the port list in sync with `SERVICES` |
-| `GET /` returns 404, looks dead | The endpoint only answers `POST /mcp` | Probe with `POST /mcp` |
+| Each script probed liveness its own way (`curl`, `/dev/tcp`, `nc`) | One `hubctl probe` (socket connect_ex) | `curl` cannot tell "port closed" from "open but rejects empty body"; `/dev/tcp` does not exist in dash/busybox |
+| `pkill -f "sleep 3600"` / `pkill -f "xxx.sh"` | Port→PID lookup, killing only the real listener | `-f` matches the whole command line and kills the calling shell too |
+| Port list scattered across SERVICES, `~/.bashrc` and README | One `services.json` | Scattered lists always drift, and leave ghost entries |
+| stdio MCP only | Any port-based service | Same abstraction, no reason for a separate implementation per service type |
 
-### Evaluated and dropped
+## Known limits
 
-| Project | Why |
-|---|---|
-| conport | 4.6GB venv on its own (vector store / embeddings); the disk can't take it |
-| thesisagent | Same class of heavy dependencies |
-| scholar_mcp | go-sdk wants Go ≥ 1.23, the local toolchain is 1.22 and the download is blocked; no prebuilt release either |
-| arxiv-mcp (anuj0456) | The code is a stub — `run_server()` literally says "Server implementation would go here" |
+- **Reading `/proc/net/tcp` inside proot is denied.** Liveness must be an active connect, never a table read.
+- **Never put `pkill -f` in `stop_cmd`.** It can kill the caller. Use `./stop.sh`, or leave it empty and let `hubctl` fall back to port lookup.
+- **Portless services rely on the pidfile.** A service that daemonizes away from its parent may be misjudged; give it a health port instead.
+- **The registry is a single file.** Multiple Operit identities sharing one `hubctl.sh` need separate `HUB_ROOT` values.
 
 ## License
 
