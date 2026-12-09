@@ -9,7 +9,9 @@
 #   1. 老的 pkill -f "sleep 3600" 模式匹配，在某些调用上下文里会连带杀掉
 #      执行它的 shell 自己。v2 改用 port→pid 反查，只杀真正在听端口的进程。
 #   2. 老的探活用 curl POST {}，失败分不清「端口没开」和「开了但不收空包」。
+#      v2 用 socket connect_ex，只回答「有没有人在听」。
 #   3. 老的每加一个服务要改三处（SERVICES、~/.bashrc 端口清单、README）。
+#      v2 只改一处：服务表，状态由 hubctl 统一算。
 #
 # 用法（与旧版一致，老调用不用改）：
 #   ./start_mcp.sh start|stop|restart|status

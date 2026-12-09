@@ -11,7 +11,8 @@
 #    v2：  统一走 hubctl probe，内部是 Python socket connect_ex，只认事实。
 #
 # 2. 并发保护
-#    旧版：flock -n 200 || exit 0。锁文件放 /tmp，进程被杀时锁能释放。
+#    旧版：flock -n 200 || exit 0。锁文件放 /tmp，进程被杀时锁能释放，
+#          但 `|| exit 0` 在函数里是直接 return，行为依赖调用上下文。
 #    v2：  保留 flock，但把锁路径固定到 HUB_ROOT 下，并在锁外先做一次快路径判断。
 #
 # 3. 拉起范围
@@ -26,12 +27,13 @@ operit_autostart() {
 
   # 快路径：注册表里所有 autostart 服务都在跑，直接返回，零干扰
   local need
-  need=$(HUB_ROOT="$HUB_ROOT" python3 - "$HUB_ROOT/services.json" <<'PY'
-import json, os, socket, sys
+  need=$(HUB_ROOT="$HUB_ROOT" python3 - "$HUB_ROOT/services.json" "$HUBCTL" <<'PY'
+import json, os, socket, sys, subprocess
 
 reg = sys.argv[1]
 if not os.path.exists(reg):
     print(0); raise SystemExit
+
 try:
     data = json.load(open(reg))
 except Exception:
